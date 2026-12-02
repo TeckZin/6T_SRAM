@@ -1,0 +1,95 @@
+simulator( 'spectre )
+design(	 "/usr4/ece601/kevinw10/simulation/snm_butterfly/spectre/schematic/netlist/netlist")
+resultsDir( "/usr4/ece601/kevinw10/simulation/snm_butterfly/spectre/schematic" )
+modelFile( 
+    '("/usr4/ece601/kevinw10/Desktop/FreePDK45/custom_models/hspice_ff.include" "")
+    '("/usr4/ece601/kevinw10/Desktop/FreePDK45/custom_models/hspice_nom.include" "")
+    '("/usr4/ece601/kevinw10/Desktop/FreePDK45/custom_models/hspice_ss.include" "")
+)
+
+;; s = x+y at the point on a curve where d = y-x equals d0 (nil if out of range)
+procedure(snmS(xv yv d0)
+  let((n res k x1 y1 x2 y2 d1 d2)
+    n = drVectorLength(xv)
+    res = nil
+    k = 0
+    while(null(res) && k < n-1
+      x1 = drGetElem(xv k)
+      y1 = drGetElem(yv k)
+      x2 = drGetElem(xv k+1)
+      y2 = drGetElem(yv k+1)
+      d1 = y1 - x1
+      d2 = y2 - x2
+      when((d1 <= d0 && d0 <= d2) || (d2 <= d0 && d0 <= d1)
+        res = if(d1 == d2 then (x1 + y1)
+                 else (x1 + y1) + ((x2 + y2) - (x1 + y1)) * (d0 - d1) / (d2 - d1))
+      )
+      k = k + 1
+    )
+    res
+  )
+)
+
+;; Returns list(lobe1 lobe2 snm) in volts. Call after selectResult('dc).
+procedure(snmCompute(csvName)
+  let((wQ1 wQB vin q1 qb2 n dAa dAb dBa dBb dlo dhi npts
+       maxPos maxNeg d0 sA sB sep outp)
+    wQ1  = v("/Q1")
+    wQB  = v("/QB2")
+    vin  = drGetWaveformXVec(wQ1)
+    q1   = drGetWaveformYVec(wQ1)
+    qb2  = drGetWaveformYVec(wQB)
+    n    = drVectorLength(vin)
+
+    ;; Curve A (X1): x = Q1,  y = vin
+    ;; Curve B (X2): x = vin, y = QB2
+    ;; Both curves are monotonic in d = y-x, so the end points give the d range.
+    dAa = drGetElem(vin 0)   - drGetElem(q1 0)
+    dAb = drGetElem(vin n-1) - drGetElem(q1 n-1)
+    dBa = drGetElem(qb2 0)   - drGetElem(vin 0)
+    dBb = drGetElem(qb2 n-1) - drGetElem(vin n-1)
+    dlo = max(min(dAa dAb) min(dBa dBb))
+    dhi = min(max(dAa dAb) max(dBa dBb))
+
+    npts   = 1000
+    maxPos = -1.0e9
+    maxNeg = -1.0e9
+    for(j 0 npts
+      d0 = dlo + (dhi - dlo) * float(j) / float(npts)
+      sA = snmS(q1 vin d0)
+      sB = snmS(vin qb2 d0)
+      when(sA && sB
+        sep    = sA - sB
+        maxPos = max(maxPos sep)
+        maxNeg = max(maxNeg -sep)
+      )
+    )
+
+    ;; CSV for plotting or cross-checking: vin, Q1, QB2
+    outp = outfile(csvName "w")
+    for(k 0 n-1
+      fprintf(outp "%g,%g,%g\n" drGetElem(vin k) drGetElem(q1 k) drGetElem(qb2 k))
+    )
+    close(outp)
+
+    ;; Rotated coordinates: s = x+y, d = y-x. Largest square side = max(s separation)/2.
+    list(maxPos/2.0 maxNeg/2.0 min(maxPos maxNeg)/2.0)
+  )
+)
+
+;; ---------------- run ----------------
+desVar("VDD" 1.2)
+desVar("VIN" 0.0)
+desVar("WLV" 0.0)
+temp(27)
+analysis('dc ?param "vin" ?start 0 ?stop 1.2 ?step 0.002)   ; stop = VDD
+save('v "/Q1" "/QB2")
+
+foreach(mode list(list("hold" 0.0) list("read" 1.2))
+  desVar("WLV" cadr(mode))
+  run()
+  selectResult('dc)
+  res = snmCompute(sprintf(nil "butterfly_%s.csv" car(mode)))
+  printf("%s SNM = %.1f mV   (lobe1 %.1f mV, lobe2 %.1f mV)\n"
+         car(mode) 1000.0*caddr(res) 1000.0*car(res) 1000.0*cadr(res))
+)
