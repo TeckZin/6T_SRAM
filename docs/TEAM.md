@@ -1,2 +1,0 @@
-### Members
-Kevin Wang
